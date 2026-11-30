@@ -521,29 +521,59 @@
     }
     .empty-state i { font-size: 2.5rem; margin-bottom: 10px; opacity: 0.4; display: block; }
 
-    /* ===== Location status ===== */
-    .loc-bar {
-      display: flex; align-items: center; gap: 8px;
-      font-size: 0.82rem;
-      color: var(--secondary-text-color);
-      margin-bottom: 14px;
-      padding: 8px 12px;
-      background: var(--background-color);
-      border-radius: 10px;
-      border: 1px solid var(--border-color);
-    }
-    .loc-bar i { color: #1e88e5; }
-    #loc-text { flex: 1; }
+  /* ===== Location status ===== */
+.loc-bar {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 0.82rem;
+  color: var(--secondary-text-color);
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  background: var(--background-color);
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  transition: background-color .3s, border-color .3s, color .3s, opacity .3s;
+}
+.loc-bar i { color: #1e88e5; width: 16px; text-align: center; transition: color .3s; }
+#loc-text { flex: 1; }
 
-    /* ===== Spinner ===== */
-    .spin { animation: spin 1s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
+/* --- สถานะ --- */
+.loc-bar.is-idle {
+  background: rgba(30, 136, 229, .08);
+  border-color: rgba(30, 136, 229, .35);
+  color: #1e88e5;
+}
 
-    /* ===== Responsive ===== */
-    @media (max-width: 540px) {
-      .main-wrap { padding: 12px 8px; }
-      .clock-time { font-size: 2.4rem; }
-    }
+.loc-bar.is-loading i { color: #f9a825; }
+
+.loc-bar.is-success {
+  background: rgba(25, 135, 84, .08);
+  border-color: rgba(25, 135, 84, .35);
+  color: #198754;
+}
+.loc-bar.is-success i { color: #198754; }
+
+.loc-bar.is-error {
+  background: rgba(220, 53, 69, .08);
+  border-color: rgba(220, 53, 69, .35);
+  color: #dc3545;
+}
+.loc-bar.is-error i { color: #dc3545; }
+
+/* --- แตะได้ --- */
+.loc-bar.is-clickable { cursor: pointer; user-select: none; }
+.loc-bar.is-clickable:hover { filter: brightness(.97); }
+.loc-bar.is-clickable:active { transform: scale(.99); }
+.loc-bar.is-clickable #loc-text { text-decoration: underline dotted; text-underline-offset: 3px; }
+
+/* ===== Spinner ===== */
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ===== Responsive ===== */
+@media (max-width: 540px) {
+  .main-wrap { padding: 12px 8px; }
+  .clock-time { font-size: 2.4rem; }
+}
 
     /* ===== Map ===== */
     #map {
@@ -796,10 +826,10 @@
     <div class="form-card-title"><i class="fa-solid fa-list-check"></i> ลักษณะการปฏิบัติงาน</div>
 
     <!-- Location bar -->
-    <div class="loc-bar" id="locBar">
-      <i class="fa-solid fa-location-dot"></i>
-      <span id="loc-text">กำลังระบุตำแหน่ง...</span>
-    </div>
+<div class="loc-bar" id="locBar" role="status" aria-live="polite">
+  <i class="fa-solid fa-location-dot"></i>
+  <span id="loc-text">กำลังระบุตำแหน่ง...</span>
+</div>
 
     <label for="typea"><i class="fas fa-clipboard-list" style="color:var(--primary-color)"></i> ประเภทการปฏิบัติงาน</label>
     <select id="typea" onchange="handleOtherOption()">
@@ -1054,6 +1084,66 @@ async function fetchLocationData(userLat, userLon, rangeM = 1000) {
 
 let _gpsPromise = null;
 
+// ==========================================
+// LOC BAR - แถบสถานะตำแหน่ง
+// ==========================================
+
+const LOC_STATES = {
+    idle:    { icon: "fa-solid fa-location-crosshairs",  cls: "is-idle" },
+    loading: { icon: "fa-solid fa-spinner spin",         cls: "is-loading" },
+    success: { icon: "fa-solid fa-location-dot",         cls: "is-success" },
+    error:   { icon: "fa-solid fa-triangle-exclamation", cls: "is-error" }
+};
+
+const LOC_SHORT_ERRORS = {
+    PERMISSION_DENIED:    "ไม่ได้รับอนุญาตให้เข้าถึงตำแหน่ง",
+    POSITION_UNAVAILABLE: "ไม่พบสัญญาณตำแหน่ง",
+    TIMEOUT:              "ระบุตำแหน่งนานเกินไป",
+    HTTPS_REQUIRED:       "ต้องเปิดเว็บไซต์ผ่าน HTTPS",
+    NOT_SUPPORTED:        "เบราว์เซอร์นี้ไม่รองรับการระบุตำแหน่ง",
+    UNKNOWN:              "ระบุตำแหน่งไม่สำเร็จ"
+};
+
+let _locBarTimer = null;
+
+/**
+ * @param {"idle"|"loading"|"success"|"error"} state
+ * @param {string} text
+ * @param {Function|null} onTap  ฟังก์ชันที่ทำงานเมื่อแตะแถบ (null = แตะไม่ได้)
+ */
+function setLocBar(state, text, onTap = null) {
+    const bar = document.getElementById("locBar");
+    if (!bar) return;
+
+    const icon  = bar.querySelector("i");
+    const label = document.getElementById("loc-text");
+    const s = LOC_STATES[state] || LOC_STATES.loading;
+
+    clearTimeout(_locBarTimer);
+
+    bar.style.display = "";
+    bar.style.opacity = "1";
+    bar.classList.remove("is-idle", "is-loading", "is-success", "is-error", "is-clickable");
+    bar.classList.add(s.cls);
+    if (onTap) bar.classList.add("is-clickable");
+
+    if (icon)  icon.className = s.icon;
+    if (label) label.textContent = text;
+
+    bar.onclick = onTap;
+
+    // สำเร็จ → ค่อย ๆ ซ่อนหลัง 2.5 วินาที
+    if (state === "success") {
+        _locBarTimer = setTimeout(() => {
+            bar.style.opacity = "0";
+            _locBarTimer = setTimeout(() => { bar.style.display = "none"; }, 300);
+        }, 2500);
+    }
+}
+
+function retryLocation() {
+    getLocation().catch(() => {});
+}
 
 // ==========================================
 // ตรวจสอบอุปกรณ์ / เบราว์เซอร์
@@ -1074,9 +1164,7 @@ function detectEnv() {
 // ==========================================
 // ขอตำแหน่ง GPS
 // ==========================================
-
 function getLocation() {
-    // ถ้ากำลังขออยู่ ให้คืน Promise เดิม
     if (_gpsPromise) return _gpsPromise;
 
     const env = detectEnv();
@@ -1084,19 +1172,27 @@ function getLocation() {
     _gpsPromise = new Promise((resolve, reject) => {
 
         const fail = (code) => {
+            // HTTPS / ไม่รองรับ → แตะลองใหม่ไปก็ไม่มีประโยชน์
+            const canRetry = code !== "HTTPS_REQUIRED" && code !== "NOT_SUPPORTED";
+            setLocBar(
+                "error",
+                LOC_SHORT_ERRORS[code] + (canRetry ? " · แตะเพื่อลองใหม่" : ""),
+                canRetry ? retryLocation : null
+            );
             showLocationError(code, env);
             reject(new Error(code));
         };
 
-        // localhost ถือเป็น secure context อยู่แล้ว
         if (!window.isSecureContext) return fail("HTTPS_REQUIRED");
         if (!("geolocation" in navigator)) return fail("NOT_SUPPORTED");
+
+        setLocBar("loading", "กำลังระบุตำแหน่ง...");
 
         // รอบแรก: GPS ความแม่นยำสูง
         requestPosition({ enableHighAccuracy: true, timeout: 10000, maximumAge: 0 })
             .catch((err) => {
-                // GPS ไม่ทัน → fallback ใช้ Wi-Fi / เสาสัญญาณ
                 if (err.code === 2 || err.code === 3) {
+                    setLocBar("loading", "GPS ตอบสนองช้า กำลังใช้ Wi-Fi / เครือข่ายแทน...");
                     return requestPosition({ enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 });
                 }
                 throw err;
@@ -1104,20 +1200,16 @@ function getLocation() {
             .then((position) => {
                 const { latitude: lat, longitude: lon, accuracy } = position.coords;
 
-                // กำหนดตัวแปรเดิมของระบบ
                 window.userLat = lat;
                 window.userLon = lon;
 
                 console.log("GPS:", { latitude: lat, longitude: lon, accuracy });
 
-                // อัปเดตแผนที่
                 if (typeof updateMapUserPosition === "function") {
                     updateMapUserPosition(lat, lon);
                 }
 
-                // ซ่อนแถบแจ้งเตือนตำแหน่ง
-                const locBar = document.getElementById("locBar");
-                if (locBar) locBar.style.display = "none";
+                setLocBar("success", `ระบุตำแหน่งแล้ว (แม่นยำ ±${Math.round(accuracy)} ม.)`);
 
                 resolve({ lat, lon, accuracy });
             })
@@ -1132,7 +1224,6 @@ function getLocation() {
 
     return _gpsPromise;
 }
-
 
 // ห่อ getCurrentPosition + guard timer กันค้าง (กรณีเบราว์เซอร์ไม่เรียก callback)
 function requestPosition(options) {
@@ -1166,7 +1257,7 @@ function mapGeoError(err) {
 
 function showLocationError(errorCode, env) {
 
-    env = env || detectEnv();
+    env = (env && typeof env === "object") ? env : detectEnv();
 
     const box = (title, steps) =>
         `<div style="text-align:left"><b>${title}</b><br><br>${steps.map((s, i) => `${i + 1}. ${s}`).join("<br>")}</div>`;
@@ -5129,7 +5220,57 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   loadUserInfo();
   initMap();
-  getLocation().catch(()=>{});
+  
+  try {
+
+        if (navigator.permissions && navigator.permissions.query) {
+
+            const perm = await navigator.permissions.query({ name: "geolocation" });
+
+
+            // ยังไม่เคยถาม → ให้ผู้ใช้แตะเอง (iOS ยอมให้สิทธิ์ง่ายกว่า)
+
+            if (perm.state === "prompt") {
+
+                setLocBar("idle", "แตะเพื่อระบุตำแหน่งของคุณ", retryLocation);
+
+                return;
+
+            }
+
+
+            // เคยปฏิเสธไว้ → ยังไม่เด้ง popup ให้แตะดูวิธีแก้เอง
+
+            if (perm.state === "denied") {
+
+                setLocBar(
+
+                    "error",
+
+                    "ไม่ได้รับอนุญาตให้เข้าถึงตำแหน่ง · แตะเพื่อดูวิธีแก้",
+
+                    () => showLocationError("PERMISSION_DENIED")
+
+                );
+
+                return;
+
+            }
+
+        }
+
+    } catch (e) {
+
+        // เบราว์เซอร์ที่ไม่รองรับ Permissions API → ขอตำแหน่งตามปกติ
+
+    }
+
+
+    // อนุญาตไว้แล้ว หรือตรวจสิทธิ์ไม่ได้ → เริ่มทันที
+
+    retryLocation();
+
+
   toggleButtonsByTime();
   setInterval(toggleButtonsByTime, 60000);
   renderHistory();
