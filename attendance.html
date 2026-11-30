@@ -1047,33 +1047,281 @@ async function fetchLocationData(userLat, userLon, rangeM = 1000) {
   return data;
 }
 
+// ==========================================
+// GPS LOCATION - iOS Safari / Android Chrome
+// ==========================================
+
 function getLocation() {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) {
-      document.getElementById('loc-text').textContent = 'ไม่รองรับ Geolocation';
-      reject(new Error('Geolocation not supported'));
-      return;
-    }
-    document.getElementById('loc-text').innerHTML = '<i class="fa-solid fa-spinner spin"></i> กำลังระบุตำแหน่ง...';
-    const wid = navigator.geolocation.watchPosition(
-      pos => {
-        navigator.geolocation.clearWatch(wid);
-        userLat = pos.coords.latitude;
-        userLon = pos.coords.longitude;
-        document.getElementById('loc-text').textContent = `${userLat.toFixed(5)}, ${userLon.toFixed(5)}`;
-        updateMapUserPosition(userLat, userLon);
-        document.getElementById('locBar').style.display = 'none'; 
-        resolve({ latitude: userLat, longitude: userLon });
-      },
-      err => {
-        navigator.geolocation.clearWatch(wid);
-        document.getElementById('loc-text').textContent = 'ไม่สามารถระบุตำแหน่งได้';
-        reject(err);
-      },
-      { enableHighAccuracy: true, timeout: 15000 }
-    );
-  });
+    return new Promise((resolve, reject) => {
+
+        // ตรวจสอบ Browser / OS
+        const ua = navigator.userAgent || "";
+        const isIOS = /iPhone|iPad|iPod/i.test(ua);
+        const isAndroid = /Android/i.test(ua);
+
+        // ตรวจสอบ HTTPS
+        if (!window.isSecureContext && location.hostname !== "localhost") {
+            showLocationError("HTTPS_REQUIRED", isIOS, isAndroid);
+            reject(new Error("HTTPS_REQUIRED"));
+            return;
+        }
+
+        // ตรวจสอบ Browser รองรับ GPS
+        if (!navigator.geolocation) {
+            showLocationError("NOT_SUPPORTED", isIOS, isAndroid);
+            reject(new Error("NOT_SUPPORTED"));
+            return;
+        }
+
+        // ป้องกันการขอตำแหน่งซ้ำซ้อน
+        if (window._gpsRequestRunning) {
+            return reject(new Error("GPS_BUSY"));
+        }
+
+        window._gpsRequestRunning = true;
+
+        const options = {
+            enableHighAccuracy: true,
+            timeout: 15000,
+            maximumAge: 0
+        };
+
+        navigator.geolocation.getCurrentPosition(
+
+            // =========================
+            // GPS SUCCESS
+            // =========================
+            function (position) {
+
+                window._gpsRequestRunning = false;
+
+                const lat = position.coords.latitude;
+                const lon = position.coords.longitude;
+                const accuracy = position.coords.accuracy;
+
+                // กำหนดตัวแปรเดิมของระบบ
+                userLat = lat;
+                userLon = lon;
+
+                console.log("GPS:", {
+                    latitude: lat,
+                    longitude: lon,
+                    accuracy: accuracy
+                });
+
+                // อัปเดตแผนที่
+                if (typeof updateMapUserPosition === "function") {
+                    updateMapUserPosition(lat, lon);
+                }
+
+                // ซ่อนแถบแจ้งเตือนตำแหน่ง
+                const locBar = document.getElementById("locBar");
+                if (locBar) {
+                    locBar.style.display = "none";
+                }
+
+                resolve({
+                  lat: lat,
+                  lon: lon,
+                  latitude: lat,
+                  longitude: lon,
+                  accuracy: accuracy
+              });
+            },
+
+            // =========================
+            // GPS ERROR
+            // =========================
+            function (error) {
+
+                window._gpsRequestRunning = false;
+
+                let errorCode;
+
+                switch (error.code) {
+
+                    case error.PERMISSION_DENIED:
+                        errorCode = "PERMISSION_DENIED";
+                        break;
+
+                    case error.POSITION_UNAVAILABLE:
+                        errorCode = "POSITION_UNAVAILABLE";
+                        break;
+
+                    case error.TIMEOUT:
+                        errorCode = "TIMEOUT";
+                        break;
+
+                    default:
+                        errorCode = "UNKNOWN";
+                }
+
+                console.error("GPS Error:", {
+                    code: error.code,
+                    message: error.message,
+                    error: errorCode
+                });
+
+                showLocationError(errorCode, isIOS, isAndroid);
+
+                reject(new Error(errorCode));
+            },
+
+            options
+        );
+    });
 }
+
+
+// ==========================================
+// GPS ERROR MESSAGE
+// ==========================================
+
+function showLocationError(errorCode, isIOS, isAndroid) {
+
+    let title = "ไม่สามารถระบุตำแหน่งได้";
+    let message = "";
+    let instructions = "";
+
+    switch (errorCode) {
+
+        case "PERMISSION_DENIED":
+
+            message = "คุณไม่ได้อนุญาตให้เว็บไซต์เข้าถึงตำแหน่ง GPS";
+
+            if (isIOS) {
+                instructions = `
+                    <div style="text-align:left">
+                    <b>วิธีแก้ไขสำหรับ iPhone / Safari</b><br><br>
+                    1. เปิด Settings (การตั้งค่า)<br>
+                    2. เข้า Privacy & Security<br>
+                    3. เลือก Location Services<br>
+                    4. เปิด Location Services<br>
+                    5. กลับไปที่ Safari และอนุญาตตำแหน่งเว็บไซต์<br>
+                    6. กลับมาเปิดเว็บไซต์แล้วลองใหม่
+                    </div>`;
+            }
+
+            else if (isAndroid) {
+                instructions = `
+                    <div style="text-align:left">
+                    <b>วิธีแก้ไขสำหรับ Android / Chrome</b><br><br>
+                    1. เปิดการตั้งค่าโทรศัพท์และเปิด Location<br>
+                    2. เปิด Chrome<br>
+                    3. กดไอคอนด้านหน้า URL เว็บไซต์<br>
+                    4. เลือก Permissions (สิทธิ์)<br>
+                    5. เลือก Location → Allow<br>
+                    6. กลับมาเปิดเว็บไซต์แล้วลองใหม่
+                    </div>`;
+            }
+
+            else {
+                instructions = `
+                    กรุณาเปิดสิทธิ์ Location ในการตั้งค่า Browser
+                    แล้วโหลดเว็บไซต์ใหม่`;
+            }
+
+            break;
+
+
+        case "POSITION_UNAVAILABLE":
+
+            message = "โทรศัพท์ไม่สามารถตรวจสอบตำแหน่ง GPS ได้";
+
+            instructions = `
+                <div style="text-align:left">
+                <b>วิธีแก้ไข</b><br><br>
+                1. เปิด GPS / Location ของโทรศัพท์<br>
+                2. เปิด Wi-Fi หรืออินเทอร์เน็ต<br>
+                3. ลองอยู่ในพื้นที่โล่ง<br>
+                4. ลองระบุตำแหน่งใหม่อีกครั้ง
+                </div>`;
+
+            break;
+
+
+        case "TIMEOUT":
+
+            message = "ใช้เวลาระบุตำแหน่งนานเกินไป";
+
+            instructions = `
+                <div style="text-align:left">
+                <b>วิธีแก้ไข</b><br><br>
+                1. ตรวจสอบ GPS ว่าเปิดอยู่<br>
+                2. ตรวจสอบอินเทอร์เน็ต<br>
+                3. ลองอยู่ใกล้หน้าต่างหรือพื้นที่โล่ง<br>
+                4. กดลองใหม่อีกครั้ง
+                </div>`;
+
+            break;
+
+
+        case "HTTPS_REQUIRED":
+
+            message = "เว็บไซต์ไม่ได้เปิดผ่าน HTTPS";
+
+            instructions = `
+                ระบบ GPS จำเป็นต้องใช้งานผ่าน HTTPS
+                กรุณาเปิดเว็บไซต์ผ่านลิงก์ HTTPS`;
+
+            break;
+
+
+        case "NOT_SUPPORTED":
+
+            message = "Browser นี้ไม่รองรับการระบุตำแหน่ง";
+
+            instructions = `
+                กรุณาใช้ Safari บน iPhone
+                หรือ Google Chrome บน Android`;
+
+            break;
+
+
+        case "UNKNOWN":
+
+            message = "เกิดข้อผิดพลาดในการระบุตำแหน่ง";
+
+            instructions = `
+                กรุณาตรวจสอบ GPS และลองใหม่อีกครั้ง`;
+
+            break;
+    }
+
+
+    // แสดง SweetAlert2
+    if (typeof Swal !== "undefined") {
+
+        Swal.fire({
+            icon: "warning",
+            title: title,
+            html: `
+                <div style="margin-bottom:15px">
+                    ${message}
+                </div>
+                ${instructions}
+            `,
+            confirmButtonText: "📍 ลองระบุตำแหน่งอีกครั้ง",
+            cancelButtonText: "ปิด",
+            showCancelButton: true,
+            confirmButtonColor: "#0d6efd",
+            cancelButtonColor: "#6c757d",
+            allowOutsideClick: false
+
+        }).then((result) => {
+
+            if (result.isConfirmed) {
+                getLocation().catch(() => {});
+            }
+
+        });
+
+    } else {
+
+        alert(message + "\n\n" + instructions.replace(/<[^>]*>/g, ""));
+    }
+}
+
 
 // สร้างแผนที่ครั้งแรก
 function initMap() {
@@ -1859,7 +2107,7 @@ async function toggleButtonsByTime() {
 
         let lat = userLat,
           lon = userLon;
-        if (!lat || !lon) {
+        if (lat == null || lon == null) {
           try {
             Swal.fire({
               title: "กำลังระบุตำแหน่ง...",
@@ -1871,7 +2119,7 @@ async function toggleButtonsByTime() {
             lon = pos.longitude;
             Swal.close();
           } catch (e) {
-            Swal.fire({ icon: "warning", title: "ไม่สามารถระบุตำแหน่งได้" });
+            console.warn("GPS:", e.message);
             return;
           }
         }
@@ -2081,15 +2329,14 @@ async function checkOut() {
   }
 
   let lat = userLat, lon = userLon;
-  if (!lat || !lon) {
+  if (lat == null || lon == null) {
     try {
       Swal.fire({ title:'กำลังระบุตำแหน่ง...', allowOutsideClick:false, didOpen:()=>Swal.showLoading() });
       const pos = await getLocation();
       lat = pos.latitude; lon = pos.longitude;
       Swal.close();
     } catch(e) {
-      Swal.fire({ position: 'center',
-    icon:'warning', title:'ไม่สามารถระบุตำแหน่งได้' });
+    console.warn("GPS:", e.message);
       return;
     }
   }
